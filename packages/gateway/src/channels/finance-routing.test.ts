@@ -345,6 +345,58 @@ describe('Completed channel expenses without a language model', () => {
     expect(mockRecordExpense).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['Paguei meu aluguel, 1300', 130000, 'aluguel', 'housing'],
+    ['Paguei o aluguel R$ 1.300,50', 130050, 'aluguel', 'housing'],
+    ['Paguei minha internet: 120 reais', 12000, 'internet', 'utilities'],
+    ['Gastei no mercado, 85,50', 8550, 'no mercado', 'food'],
+    ['Acabei de pagar a luz 99,90', 9990, 'luz', 'utilities'],
+  ])('accepts an explicit item before the amount without a model: %s', (text, amountCents, description, category) => {
+    expect(parseChannelExpense(text)).toEqual({ amountCents, description, category });
+  });
+
+  it.each([
+    'Paguei meu aluguel, 1300?',
+    'Não paguei meu aluguel, 1300',
+    'Paguei meu aluguel, 1300 amanhã',
+    'Paguei meu aluguel e internet, 1300',
+    'Paguei meu aluguel, 1300 e 50 de luz',
+    'Paguei meu aluguel, 1300,50,20',
+    'Paguei meu aluguel, 0',
+    'Paguei meu aluguel, -1300',
+    'Paguei meu aluguel, 1300 dólares',
+    'Paguei meu aluguel de exemplo, 1300',
+    'Paguei a parcela do aluguel, 1300',
+    'Paguei a entrada do aluguel, 1300',
+    'Paguei o financiamento, 1300',
+    'Paguei o aluguel, 1300, não registre',
+  ])('does not automatically write uncertain item-first statements: %s', (text) => {
+    expect(parseChannelExpense(text)).toBeNull();
+  });
+
+  it('records a completed rent statement through the existing idempotent ledger path', async () => {
+    mockRecordExpense.mockImplementationOnce(async (input) => ({
+      expense: { ...stored, ...input },
+      created: true,
+    }));
+    const reply = await tryExpenseRecordChannelReply(
+      { ...expenseMessage, text: 'Paguei meu aluguel, 1300' },
+      'whatsapp:sender-a'
+    );
+    expect(mockRecordExpense).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        amount: 1300,
+        category: 'housing',
+        description: 'aluguel',
+        currency: 'BRL',
+        source: 'channel',
+      }),
+      expect.stringMatching(/^[a-f0-9]{64}$/)
+    );
+    expect(reply).toContain('✅ *Despesa registrada*');
+    expect(reply).toMatch(/R\$\s1\.300,00/);
+  });
+
   it('parses the exact failed lunch message as integer BRL cents', () => {
     expect(parseChannelExpense(expenseMessage.text)).toEqual({
       amountCents: 3639,
