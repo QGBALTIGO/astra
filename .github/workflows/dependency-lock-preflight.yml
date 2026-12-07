@@ -1,0 +1,40 @@
+name: Dependency lock preflight
+on:
+  push:
+    branches: [fix/dependency-lock-preflight-dec07]
+    paths: ['.github/workflows/dependency-lock-preflight.yml']
+permissions:
+  contents: read
+jobs:
+  lock:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@0e279bb959325dab635dd2c09392533439d90093
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
+        with:
+          node-version: 22
+      - name: Generate minimal patched dependency lock
+        run: |
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          const p=JSON.parse(fs.readFileSync('package.json','utf8'));
+          const o=p.pnpm.overrides;
+          o['cross-spawn@>=7.0.0 <7.1.1']='7.1.1';
+          o['minimatch']='11.0.7';
+          o['minimatch@>=7.0.0 <11.0.1']='11.0.7';
+          o['react-router']='8.5.1';
+          o['ws']='8.23.0';
+          for(const k of Object.keys(o)) if(k==='dompurify'||k.startsWith('dompurify@')) delete o[k];
+          o['dompurify']='3.5.0';
+          fs.writeFileSync('package.json',JSON.stringify(p,null,2)+'\n');
+          JS
+          pnpm install --lockfile-only --ignore-scripts
+          echo 'ASTRA_LOCK_DIFF_BEGIN'
+          git diff --no-ext-diff -- package.json pnpm-lock.yaml
+          echo 'ASTRA_LOCK_DIFF_END'
+      - name: Audit patched dependency graph
+        run: pnpm audit:prod
