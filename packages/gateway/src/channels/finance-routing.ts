@@ -61,7 +61,27 @@ export function parseChannelExpense(input: string): ParsedChannelExpense | null 
     return null;
   }
 
-  const match = text.match(
+  // Natural Portuguese often places the paid item before the amount.
+  // Only accept a single known expense category here; keep financing,
+  // uncertain descriptions and multiple operations on the guarded path.
+  const itemFirst =
+    /^(?:astra[,!:]?\s+)?(?:(?:anot[ae]|registr[ae])\s+(?:que\s+)?)?(?:eu\s+)?(?:paguei|gastei|acabei\s+de\s+(?:pagar|gastar))\s+(?:(?:o|a|os|as|meu|minha|meus|minhas|um|uma)\s+)?([\p{L}\p{M}][\p{L}\p{M}\s'-]{1,159}?)\s*(?:[,;:]\s*|\s+)(?:r\$\s*)?(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:[,.]\d{1,2})?)\s*(?:(real|reais)\b)?[.!]?$/iu.exec(
+      text
+    );
+  let canonical = text;
+  if (itemFirst) {
+    const item = itemFirst[1]!.replace(/\s+/g, ' ').trim();
+    if (
+      inferExpenseCategory(item) === 'other' ||
+      /\b(?:financiamento|prestacao|entrada|divida|emprestimo|fatura|cartao|credito|acumulado|exemplo|simulacao|hipotetico|disse|estimado|cerca|aproximadamente|transferencia|pix|reembolsado|adiantamento|antecipacao|desconto|troco|valor|total|pagamento|paguei|gastei|recebi|ganhei|devo|vencimento|pendencia)\b/u.test(
+        normalize(item)
+      )
+    )
+      return null;
+    canonical = 'Paguei R$ ' + itemFirst[2] + ' com ' + item;
+    if (financialWriteClarification(canonical)) return null;
+  }
+  const match = canonical.match(
     /^(?:astra[,!:]?\s+)?(?:(?:anot[ae]|registr[ae])\s+(?:que\s+)?)?(?:eu\s+)?(?:gastei|paguei|acabei\s+de\s+(?:gastar|pagar))\s+(?:r\$\s*)?(\d[\d.,]*)\s*(?:(real|reais|centavos?)\b\s*)?(?:(?:no|na|nos|nas|em|com|pelo|pela|pelos|pelas|de)\s+([\p{L}\p{M}\s'-]+))?[.!]?$/iu
   );
   if (!match) return null;
