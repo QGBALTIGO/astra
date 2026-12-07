@@ -351,9 +351,12 @@ describe('Completed channel expenses without a language model', () => {
     ['Paguei minha internet: 120 reais', 12000, 'internet', 'utilities'],
     ['Gastei no mercado, 85,50', 8550, 'no mercado', 'food'],
     ['Acabei de pagar a luz 99,90', 9990, 'luz', 'utilities'],
-  ])('accepts an explicit item before the amount without a model: %s', (text, amountCents, description, category) => {
-    expect(parseChannelExpense(text)).toEqual({ amountCents, description, category });
-  });
+  ])(
+    'accepts an explicit item before the amount without a model: %s',
+    (text, amountCents, description, category) => {
+      expect(parseChannelExpense(text)).toEqual({ amountCents, description, category });
+    }
+  );
 
   it.each([
     'Paguei meu aluguel, 1300?',
