@@ -4,7 +4,8 @@
 # ============================================
 # Stage 1: Build
 # ============================================
-FROM node:22-alpine AS builder
+# Keep both stages on the same Alpine release; Alpine 3.25 removed PostgreSQL 16.
+FROM node:22-alpine3.24 AS builder
 
 # Install pnpm (pinned to match packageManager field)
 RUN corepack enable && corepack prepare pnpm@10.29.3 --activate
@@ -35,7 +36,7 @@ RUN pnpm build
 # ============================================
 # Stage 2: Production
 # ============================================
-FROM node:22-alpine AS production
+FROM node:22-alpine3.24 AS production
 
 # Install Chromium for headless browser automation (puppeteer-core)
 RUN apk add --no-cache chromium nss freetype harfbuzz ca-certificates ttf-freefont su-exec postgresql16-client \
