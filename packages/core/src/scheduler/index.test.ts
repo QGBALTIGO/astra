@@ -2569,3 +2569,90 @@ describe('Edge cases', () => {
     expect(last2[1]!.result as string).toBe('call-5');
   });
 });
+
+// =============================================================================
+// Fase 0 — one-shot preserva runAt no boot + catch-up de 15 min
+// =============================================================================
+
+describe('Scheduler.initialize() Fase 0 — one-shot catch-up', () => {
+  let fsMock: {
+    readFile: ReturnType<typeof vi.fn>;
+    writeFile: ReturnType<typeof vi.fn>;
+    mkdir: ReturnType<typeof vi.fn>;
+  };
+
+  beforeEach(() => {
+    idCounter = 0;
+    vi.clearAllMocks();
+    fsMock = fsMod as unknown as typeof fsMock;
+  });
+
+  async function loadTasksAndInit(tasks: ScheduledTask[]): Promise<Scheduler> {
+    let readCallIndex = 0;
+    (fsMock.readFile as ReturnType<typeof vi.fn>).mockImplementation(() => {
+      readCallIndex++;
+      if (readCallIndex === 1) {
+        return Promise.resolve(JSON.stringify(tasks));
+      }
+      return Promise.reject(Object.assign(new Error('ENOENT'), { code: 'ENOENT' }));
+    });
+    const scheduler = makeScheduler();
+    await scheduler.initialize();
+    return scheduler;
+  }
+
+  it('preserves runAt of a future one-time task instead of recomputing from cron', async () => {
+    const runAt = new Date(Date.now() + 3600_000).toISOString();
+    const scheduler = await loadTasksAndInit([
+      makeTask({ id: 'one-future', oneTime: true, runAt, nextRun: undefined }),
+    ]);
+    const loaded = scheduler.getTask('one-future')!;
+    expect(loaded.nextRun).toBe(runAt);
+    expect(loaded.enabled).toBe(true);
+  });
+
+  it('keeps a one-time task missed <15 min ago due (catch-up), not disabled', async () => {
+    const runAt = new Date(Date.now() - 5 * 60_000).toISOString();
+    const scheduler = await loadTasksAndInit([
+      makeTask({ id: 'one-recent', oneTime: true, runAt, nextRun: runAt }),
+    ]);
+    const loaded = scheduler.getTask('one-recent')!;
+    expect(loaded.enabled).toBe(true);
+    expect(loaded.nextRun).toBe(runAt);
+    expect(loaded.lastStatus).toBeUndefined();
+  });
+
+  it('marks a one-time task missed >=15 min ago as failed, disabled and recorded in history', async () => {
+    const runAt = new Date(Date.now() - 60 * 60_000).toISOString();
+    const scheduler = await loadTasksAndInit([
+      makeTask({ id: 'one-stale', oneTime: true, runAt, nextRun: runAt }),
+    ]);
+    const loaded = scheduler.getTask('one-stale')!;
+    expect(loaded.enabled).toBe(false);
+    expect(loaded.nextRun).toBeUndefined();
+    expect(loaded.lastStatus).toBe('failed');
+    expect(loaded.missedAt).toBe(runAt);
+    const history = scheduler.getTaskHistory('one-stale');
+    expect(history).toHaveLength(1);
+    expect(history[0]!.status).toBe('failed');
+    expect(history[0]!.error).toContain('Missed scheduled run');
+  });
+
+  it('keeps a future nextRun of a recurring task instead of recomputing it', async () => {
+    const future = new Date(Date.now() + 3600_000).toISOString();
+    const scheduler = await loadTasksAndInit([
+      makeTask({ id: 'rec-future', oneTime: false, nextRun: future }),
+    ]);
+    expect(scheduler.getTask('rec-future')!.nextRun).toBe(future);
+  });
+
+  it('recomputes nextRun of a recurring task whose nextRun is in the past (no stale replay)', async () => {
+    const past = new Date(Date.now() - 3600_000).toISOString();
+    const scheduler = await loadTasksAndInit([
+      makeTask({ id: 'rec-past', oneTime: false, cron: '* * * * *', nextRun: past }),
+    ]);
+    const loaded = scheduler.getTask('rec-past')!;
+    expect(loaded.nextRun).toBeDefined();
+    expect(new Date(loaded.nextRun!).getTime()).toBeGreaterThan(Date.now());
+  });
+});

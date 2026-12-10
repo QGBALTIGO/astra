@@ -31,6 +31,12 @@ export interface StreamState {
   lastUsage:
     | { promptTokens: number; completionTokens: number; totalTokens: number; cachedTokens?: number }
     | undefined;
+  /**
+   * Fase 0 (baseline de tokens): nº de chunks com `usage` recebidos, i.e.
+   * nº de chamadas ao modelo (turnos) desta resposta. Opcional porque
+   * estados construídos antes desta versão não o têm.
+   */
+  modelCallCount?: number;
   traceToolCalls: Array<{
     name: string;
     arguments?: Record<string, unknown>;

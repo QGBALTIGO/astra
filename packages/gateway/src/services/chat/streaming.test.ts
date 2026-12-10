@@ -1597,6 +1597,51 @@ describe('recordStreamUsage', () => {
       totalTokens: 300,
       latencyMs: 500, // 600 - 100
       requestType: 'chat',
+      // Fase 0 (baseline de tokens): sem cachedTokens, sem tool calls.
+      cached: false,
+      metadata: { baseline: 'fase0', toolCalls: 0 },
+    });
+  });
+
+  it('records baseline metadata: cachedTokens, tool calls and model calls', async () => {
+    const state = makeStreamState({
+      startTime: 100,
+      lastUsage: { promptTokens: 200, completionTokens: 100, totalTokens: 300, cachedTokens: 50 },
+      traceToolCalls: [
+        { name: 'search', success: true },
+        { name: 'read', success: true },
+      ],
+      modelCallCount: 3,
+    });
+    await recordStreamUsage(state, {
+      userId: 'u1',
+      conversationId: 'c1',
+      provider: 'anthropic',
+      model: 'claude-3',
+      contextBreakdown: {
+        systemPromptTokens: 1000,
+        messageHistoryTokens: 500,
+        messageCount: 4,
+        maxContextTokens: 200000,
+        modelName: 'claude-3',
+        providerName: 'anthropic',
+        sections: [{ name: 'Base Prompt', tokens: 800 }],
+      },
+    });
+    const recorded = mockUsageRecord.mock.calls[0]![0] as Record<string, unknown>;
+    expect(recorded.cached).toBe(true);
+    expect(recorded.metadata).toEqual({
+      baseline: 'fase0',
+      cachedTokens: 50,
+      toolCalls: 2,
+      modelCalls: 3,
+      context: {
+        systemPromptTokens: 1000,
+        messageHistoryTokens: 500,
+        messageCount: 4,
+        maxContextTokens: 200000,
+        sections: [{ name: 'Base Prompt', tokens: 800 }],
+      },
     });
   });
 

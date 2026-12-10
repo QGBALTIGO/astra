@@ -19,6 +19,14 @@ import type { SchedulerNotificationBridge, TaskNotificationConfig } from './noti
 
 const log = getLog('Scheduler');
 
+/**
+ * Fase 0 — janela de catch-up para tarefas perdidas durante uma parada.
+ * Um one-shot cujo horário passou há menos que isso ainda dispara (com o
+ * atraso registrado); mais antigo que isso é marcado como perdido e
+ * notificado, nunca disparado horas depois.
+ */
+export const SCHEDULER_CATCH_UP_WINDOW_MS = 15 * 60 * 1000;
+
 // =============================================================================
 // Types
 // =============================================================================
@@ -67,6 +75,8 @@ export interface ScheduledTask {
   updatedAt: string;
   /** Next scheduled run */
   nextRun?: string;
+  /** ISO timestamp of a run that was missed while the scheduler was down (Fase 0) */
+  missedAt?: string;
   /** Last run timestamp */
   lastRun?: string;
   /** Last run status */
@@ -555,11 +565,19 @@ export class Scheduler {
 
   /**
    * Initialize scheduler (load tasks from storage)
+   *
+   * Fase 0: on boot, one-shots keep their `runAt` (see updateNextRunTimes)
+   * and runs missed while the scheduler was down are recorded as failed
+   * instead of firing hours late.
    */
   async initialize(): Promise<void> {
     await this.loadTasks();
     await this.loadHistory();
-    this.updateNextRunTimes();
+    const missed = this.updateNextRunTimes();
+    if (missed.length > 0) {
+      await this.recordMissedRuns(missed);
+      await this.saveTasks();
+    }
   }
 
   /**
@@ -772,8 +790,18 @@ export class Scheduler {
         if (this.runningTasks.has(task.id)) {
           continue;
         }
-        // Task is due
-        log.info(`Running task: ${task.name} ${task.oneTime ? '(one-time)' : ''}`);
+        // Fase 0: registra o atraso de disparos dentro da janela de
+        // catch-up (ex.: reinício). O atraso fica no log e no histórico
+        // (startedAt vs. nextRun) para o baseline de confiabilidade.
+        const delayMs = now.getTime() - nextRunDate.getTime();
+        if (delayMs > 0) {
+          log.info(
+            `Running task: ${task.name} ${task.oneTime ? '(one-time)' : ''} (late by ${delayMs}ms)`
+          );
+        } else {
+          // Task is due
+          log.info(`Running task: ${task.name} ${task.oneTime ? '(one-time)' : ''}`);
+        }
 
         this.runningTasks.add(task.id);
         try {
@@ -919,13 +947,95 @@ export class Scheduler {
   }
 
   /**
-   * Update next run times for all tasks
+   * Update next run times for all tasks.
+   *
+   * Fase 0 — o comportamento antigo recalculava `nextRun` de TODAS as
+   * tarefas a partir do cron, o que destruía o `runAt` dos one-shots no
+   * reinício (a tarefa perdia o horário e nunca mais disparava no
+   * momento certo) e descartava silenciosamente disparos perdidos.
+   *
+   * Agora:
+   * - One-shot: `nextRun` é sempre o `runAt` original. Se o horário já
+   *   passou há menos que SCHEDULER_CATCH_UP_WINDOW_MS, mantém o
+   *   `nextRun` para disparar no próximo tick (com o atraso registrado
+   *   em checkAndRunTasks). Se passou há mais, a tarefa é marcada como
+   *   perdida e devolvida na lista de retorno — nunca dispara horas
+   *   depois.
+   * - Recorrente: mantém um `nextRun` futuro já persistido; só recalcula
+   *   quando está ausente ou no passado (disparos recorrentes perdidos
+   *   são pulados, não repetidos em rajada).
+   *
+   * @returns tarefas one-shot marcadas como perdidas neste boot.
    */
-  private updateNextRunTimes(): void {
-    const now = new Date();
+  private updateNextRunTimes(now: Date = new Date()): ScheduledTask[] {
+    const missed: ScheduledTask[] = [];
     for (const task of this.tasks.values()) {
-      if (task.enabled) {
-        task.nextRun = getNextRunTime(task.cron, now)?.toISOString();
+      if (!task.enabled) {
+        continue;
+      }
+
+      // One-shot: o horário é o runAt, não o cron.
+      if (task.oneTime && task.runAt) {
+        const runAtDate = new Date(task.runAt);
+        if (Number.isNaN(runAtDate.getTime())) {
+          continue;
+        }
+        if (runAtDate.getTime() > now.getTime()) {
+          task.nextRun = task.runAt;
+          continue;
+        }
+        if (now.getTime() - runAtDate.getTime() < SCHEDULER_CATCH_UP_WINDOW_MS) {
+          // Dentro da janela de catch-up: dispara no próximo tick.
+          task.nextRun = task.runAt;
+          continue;
+        }
+        // Fora da janela: perdido. Desabilita para não disparar atrasado
+        // e registra o ocorrido (histórico + notificação em initialize()).
+        task.enabled = false;
+        task.nextRun = undefined;
+        task.lastStatus = 'failed';
+        task.missedAt = task.runAt;
+        log.warn(
+          `One-time task missed its run window and will not fire late: ${task.name} (runAt ${task.runAt})`
+        );
+        missed.push(task);
+        continue;
+      }
+
+      // Recorrente (ou one-shot sem runAt): preserva nextRun futuro.
+      if (task.nextRun) {
+        const nextRunDate = new Date(task.nextRun);
+        if (!Number.isNaN(nextRunDate.getTime()) && nextRunDate.getTime() > now.getTime()) {
+          continue;
+        }
+      }
+      task.nextRun = getNextRunTime(task.cron, now)?.toISOString();
+    }
+    return missed;
+  }
+
+  /**
+   * Record one-shot runs missed while the scheduler was down: history entry
+   * as failed + completion notification via the bridge (if configured), so
+   * a missed run is visible instead of silently dropped.
+   */
+  private async recordMissedRuns(missed: ScheduledTask[]): Promise<void> {
+    const now = new Date().toISOString();
+    for (const task of missed) {
+      const result: TaskExecutionResult = {
+        taskId: task.id,
+        status: 'failed',
+        startedAt: task.missedAt ?? now,
+        completedAt: now,
+        error: `Missed scheduled run at ${task.missedAt ?? 'unknown time'}: scheduler was down for longer than the ${SCHEDULER_CATCH_UP_WINDOW_MS / 60000}-minute catch-up window`,
+      };
+      await this.addToHistory(task.id, result);
+      if (this.notificationBridge) {
+        try {
+          await this.notificationBridge.onTaskComplete(task, result);
+        } catch (err) {
+          log.error('Failed to send missed-run notification:', err);
+        }
       }
     }
   }

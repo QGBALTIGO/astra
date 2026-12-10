@@ -278,9 +278,17 @@ export async function initializeScheduler(): Promise<Scheduler> {
   notificationBridge = createSchedulerNotificationBridge(handleSchedulerNotification);
   schedulerInstance.setNotificationBridge(notificationBridge);
 
-  // Initialize and start
-  await schedulerInstance.initialize();
-  schedulerInstance.start();
+  // Initialize and start. On failure the singleton must not keep a broken,
+  // half-initialized instance: clear it so a later call can retry cleanly
+  // (and so getScheduler() never reports a scheduler that never started).
+  try {
+    await schedulerInstance.initialize();
+    schedulerInstance.start();
+  } catch (error) {
+    schedulerInstance = null;
+    notificationBridge = null;
+    throw error;
+  }
 
   log.info('[Scheduler] Initialized and started');
   return schedulerInstance;
@@ -301,11 +309,18 @@ export function getNotificationBridge(): SchedulerNotificationBridge | null {
 }
 
 /**
- * Stop the scheduler
+ * Stop the scheduler.
+ *
+ * Fase 0: clears the singletons after stopping. Without this,
+ * getScheduler() kept returning a stopped instance and a later
+ * initializeScheduler() returned it without restarting — the guard
+ * against double initialization became a guard against ever restarting.
  */
 export function stopScheduler(): void {
   if (schedulerInstance) {
     schedulerInstance.stop();
     log.info('[Scheduler] Stopped');
   }
+  schedulerInstance = null;
+  notificationBridge = null;
 }

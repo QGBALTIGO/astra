@@ -33,6 +33,7 @@ import {
   getDefaultModel,
   getWorkspaceContext,
   getSessionInfo,
+  getContextBreakdown,
   getCliCorrelationId,
 } from '../agents/index.js';
 import { runInSessionLane } from '../../services/agent/session-lane.js';
@@ -756,6 +757,9 @@ chatRoutes.post('/', async (c) => {
             conversationId,
             provider,
             model,
+            // Fase 0: composição do contexto no momento da resposta, para
+            // o baseline de tokens (sem mudar nenhum limite).
+            contextBreakdown: getContextBreakdown(provider, model),
           });
 
           // Save streaming chat to database

@@ -680,6 +680,21 @@ async function main() {
     log.warn('Triggers will be available but engine is not running.');
   }
 
+  // Start the JSON-file scheduler (cron/one-shot tasks, Fase 0). This is the
+  // production boot path — the Dockerfile runs this server directly, so the
+  // scheduler must start here, not only in the CLI server command. A failure
+  // must never take the HTTP server down: log a warning and keep booting
+  // (tasks stay persisted and run on the next successful boot).
+  log.info('Starting Scheduler...');
+  try {
+    const { initializeScheduler } = await import('./scheduler/index.js');
+    await initializeScheduler();
+    log.info('Scheduler started.');
+  } catch (error) {
+    log.warn('Scheduler failed to start', { error: String(error) });
+    log.warn('Scheduled tasks will not run until the next restart.');
+  }
+
   // Start Autonomy Engine (Pulse System)
   try {
     const { getAutonomyEngine, createPulseServiceAdapter } = await import('./autonomy/engine.js');
