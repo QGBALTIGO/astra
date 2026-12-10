@@ -88,6 +88,7 @@ vi.mock('../agents/index.js', () => ({
     maxContextTokens: 128000,
     contextFillPercent: 1,
   })),
+  getContextBreakdown: vi.fn(() => null),
   resetChatAgentContext: vi.fn(() => ({ reset: true, newSessionId: 'new-session-1' })),
   clearAllChatAgentCaches: vi.fn(() => 3),
 }));

@@ -1303,3 +1303,38 @@ describe('scheduler/index', () => {
     });
   });
 });
+
+// ============================================================================
+// Fase 0 — stopScheduler libera o singleton; re-init após stop recria
+// ============================================================================
+
+describe('scheduler/index Fase 0 — restart após stop', () => {
+  it('getScheduler() returns null after stopScheduler()', async () => {
+    const mod = await freshModule();
+    await mod.initializeScheduler();
+    expect(mod.getScheduler()).not.toBeNull();
+    mod.stopScheduler();
+    expect(mod.getScheduler()).toBeNull();
+    expect(mod.getNotificationBridge()).toBeNull();
+  });
+
+  it('initializeScheduler() after stop creates a fresh scheduler and starts it', async () => {
+    const mod = await freshModule();
+    const { createScheduler } = await import('@ownpilot/core');
+    await mod.initializeScheduler();
+    mod.stopScheduler();
+    const second = await mod.initializeScheduler();
+    expect(second).toBe(mockScheduler);
+    expect(createScheduler).toHaveBeenCalledTimes(2);
+    expect(mockScheduler.start).toHaveBeenCalledTimes(2);
+  });
+
+  it('clears the singleton when initialize() rejects, so a retry can succeed', async () => {
+    mockScheduler.initialize.mockRejectedValueOnce(new Error('Init failed'));
+    const mod = await freshModule();
+    await expect(mod.initializeScheduler()).rejects.toThrow('Init failed');
+    expect(mod.getScheduler()).toBeNull();
+    const retried = await mod.initializeScheduler();
+    expect(retried).toBe(mockScheduler);
+  });
+});

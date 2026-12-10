@@ -15,6 +15,8 @@ import type { StreamCallbacks, ToolEndResult } from '@ownpilot/core/services';
 import type { NormalizedMessage, IMessageBus } from '@ownpilot/core/services';
 import { checkToolCallApproval } from '../../assistant/index.js';
 import { getSessionInfo } from '../agent/service.js';
+import type { ContextBreakdown } from '../agent/agent-context.js';
+import { buildTokenBaseline } from '../token-baseline.js';
 import { usageTracker } from '../usage-tracking.js';
 import {
   extractSuggestions,
@@ -148,6 +150,7 @@ export function createStreamCallbacks(config: StreamingConfig): {
   const state: StreamState = {
     streamedContent: '',
     lastUsage: undefined,
+    modelCallCount: 0,
     traceToolCalls: [],
     startTime: performance.now(),
     rawContent: '',
@@ -464,6 +467,9 @@ export function createStreamCallbacks(config: StreamingConfig): {
       }
 
       if (chunk.usage) {
+        // Fase 0: cada chunk com usage é uma chamada ao modelo — conta os
+        // turnos da resposta para o baseline de tokens.
+        state.modelCallCount = (state.modelCallCount ?? 0) + 1;
         state.lastUsage = {
           promptTokens: chunk.usage.promptTokens,
           completionTokens: chunk.usage.completionTokens,
@@ -603,6 +609,12 @@ export function createStreamCallbacks(config: StreamingConfig): {
 
 /**
  * Record streaming usage/cost metrics.
+ *
+ * Fase 0 (baseline de tokens): além de input/output/total, registra
+ * `cached` + `metadata` com cachedTokens, nº de tool calls, nº de
+ * chamadas ao modelo (turnos) e a composição do contexto, quando o
+ * chamador fornece o breakdown. Nada disso muda o comportamento do
+ * chat — é só medição para a Fase 9.
  */
 export async function recordStreamUsage(
   state: StreamState,
@@ -612,10 +624,13 @@ export async function recordStreamUsage(
     provider: string;
     model: string;
     error?: string;
+    /** Composição do contexto (getContextBreakdown), quando disponível. */
+    contextBreakdown?: ContextBreakdown | null;
   }
 ): Promise<void> {
   const latencyMs = Math.round(performance.now() - state.startTime);
   if (state.lastUsage) {
+    const cachedTokens = state.lastUsage.cachedTokens;
     try {
       await usageTracker.record({
         userId: params.userId,
@@ -627,6 +642,13 @@ export async function recordStreamUsage(
         totalTokens: state.lastUsage.totalTokens,
         latencyMs,
         requestType: 'chat',
+        cached: cachedTokens !== undefined && cachedTokens > 0,
+        metadata: buildTokenBaseline({
+          cachedTokens,
+          toolCalls: state.traceToolCalls.length,
+          modelCalls: state.modelCallCount,
+          contextBreakdown: params.contextBreakdown ?? null,
+        }),
       });
     } catch {
       /* Ignore tracking errors */

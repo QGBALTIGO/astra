@@ -9,9 +9,10 @@ import type { Context } from 'hono';
 import type { ChatRequest } from '../../types/index.js';
 import type { AIProvider } from '@ownpilot/core/costs';
 import { apiError, ERROR_CODES, getErrorMessage } from '../helpers.js';
-import { getSessionInfo } from '../agents/index.js';
+import { getSessionInfo, getContextBreakdown } from '../agents/index.js';
 import { runInSessionLane } from '../../services/agent/session-lane.js';
 import { usageTracker } from '../../services/usage-tracking.js';
+import { buildTokenBaseline } from '../../services/token-baseline.js';
 import { logChatEvent } from '../../audit/index.js';
 import { LogsRepository } from '../../db/repositories/index.js';
 import { buildEnhancedSystemPrompt, checkToolCallApproval } from '../../assistant/index.js';
@@ -240,8 +241,10 @@ export async function handleLegacySend(params: LegacySendParams): Promise<Respon
 
   const conversation = agent.getConversation();
 
-  // Record successful usage
+  // Record successful usage (Fase 0: inclui cachedTokens, tool calls e a
+  // composição do contexto no metadata — só medição, sem mudar limites).
   if (result.value.usage) {
+    const cachedTokens = result.value.usage.cachedTokens;
     try {
       await usageTracker.record({
         userId,
@@ -253,6 +256,12 @@ export async function handleLegacySend(params: LegacySendParams): Promise<Respon
         totalTokens: result.value.usage.totalTokens,
         latencyMs: Math.round(processingTime),
         requestType: 'chat',
+        cached: cachedTokens !== undefined && cachedTokens > 0,
+        metadata: buildTokenBaseline({
+          cachedTokens,
+          toolCalls: result.value.toolCalls?.length ?? 0,
+          contextBreakdown: getContextBreakdown(provider, model),
+        }),
       });
     } catch {
       /* Ignore tracking errors */
